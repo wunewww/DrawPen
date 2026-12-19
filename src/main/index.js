@@ -1,3 +1,4 @@
+import { createMcpTray } from './mcp/tray.mjs'
 import { app, Tray, Menu, BrowserWindow, screen, globalShortcut, shell, ipcMain, nativeTheme, systemPreferences, desktopCapturer, dialog, clipboard, ClipboardItem } from 'electron';
 import Store from 'electron-store';
 import { randomUUID } from 'crypto';
@@ -356,6 +357,22 @@ function getTrayIconPath() {
   return iconSrc.BLACK
 }
 
+const mcpTray = createMcpTray({
+  dialog,
+  refresh: updateContextMenu,
+  readStatus: () => ({
+    connected: true,
+    permissions: { status: true, screenshot: false, drawing: false },
+    mode: zoomMode || zoomModeStarting ? 'zoom' : drawingMode ? 'draw' : 'pointer',
+    visible: mainWindow.isVisible() || alwaysOnWindow.isVisible(),
+    activeDisplayId: String(screen.getDisplayMatching(mainWindow.getBounds()).id),
+    displays: screen.getAllDisplays().map(({ id, bounds, workArea, scaleFactor }) => ({
+      displayId: String(id), logicalBounds: bounds, workArea, scaleFactor,
+    })),
+    tools: ['get_status'],
+  }),
+})
+
 function updateContextMenu() {
   rawLog('Updating context menu...')
 
@@ -440,6 +457,7 @@ function updateContextMenu() {
       click: toggleZoomMode
     },
     { type: 'separator' },
+    mcpTray.menuItem(),
     {
       label: 'About DrawPen',
       click: showAboutWindow
@@ -828,6 +846,7 @@ app.on('before-quit', () => {
 });
 
 app.on('will-quit', () => {
+  mcpTray.stop()
   rawLog('Will quit app... (Unregister all shortcuts)')
 
   stopScreenshotDirectoryAccess()
