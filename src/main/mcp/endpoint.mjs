@@ -25,3 +25,6 @@ export function endpoint(home = homedir()) {
     },
   }
 }
+
+export const tools = ['get_status', 'take_screenshot', 'hide_whiteboard', 'show_whiteboard']
+export const displayPattern = /^-?\d{1,16}$/
