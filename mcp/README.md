@@ -4,13 +4,13 @@ M1 只提供 `get_status({})`。授权后返回应用模式、覆盖层可见性
 
 ## 本地运行
 
-需要包含本分支改动的 DrawPen、Node.js 22.22 和支持 stdio 的 MCP 客户端，三者位于同一用户的桌面会话。保留仓库目录结构，适配器使用 `../src/main/mcp/endpoint.mjs`。依赖装在独立目录中，使用 Bun 1.3.5 生成的锁文件。
+需要包含本分支改动的 DrawPen、Node.js 22.22 和支持 stdio 的 MCP 客户端，三者位于同一用户的桌面会话。保留仓库目录结构，适配器使用 `../src/main/mcp/endpoint.mjs`。MCP 依赖由 npm 单独管理，版本锁定在 `mcp/package-lock.json`。
 
 从仓库根目录安装和测试：
 
 ```sh
-(cd mcp && bun install --frozen-lockfile --ignore-scripts)
-node --test --test-timeout=10000 mcp/server.test.mjs
+npm --prefix mcp ci
+npm --prefix mcp test
 ```
 
 在客户端配置中按实际安装位置替换两个绝对路径：
