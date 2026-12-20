@@ -1,3 +1,5 @@
+import { createDesktop } from './mcp/desktop.mjs'
+import { tools as mcpTools } from './mcp/endpoint.mjs'
 import { createMcpTray } from './mcp/tray.mjs'
 import { app, Tray, Menu, BrowserWindow, screen, globalShortcut, shell, ipcMain, nativeTheme, systemPreferences, desktopCapturer, dialog, clipboard, ClipboardItem } from 'electron';
 import Store from 'electron-store';
@@ -357,7 +359,21 @@ function getTrayIconPath() {
   return iconSrc.BLACK
 }
 
+const mcpDesktop = createDesktop({
+  windows: () => [mainWindow, alwaysOnWindow, extendedToolbarWindow],
+  displays: () => screen.getAllDisplays(),
+  currentId: () => String(screen.getDisplayMatching(mainWindow.getBounds()).id),
+  blocked: () => isQuitting || zoomMode || zoomModeStarting,
+  canCapture: () => !isMac || systemPreferences.getMediaAccessStatus('screen') === 'granted',
+  sources: thumbnailSize => desktopCapturer.getSources({ types: ['screen'], thumbnailSize }),
+})
+
 const mcpTray = createMcpTray({
+  desktop: mcpDesktop,
+  // A native approval dialog can blur and commit an unfinished text edit.
+  editing: () => mainWindow.isVisible() && mainWindow.webContents.executeJavaScript(
+    "Boolean(document.querySelector('.manipulation_mode, #contentEditable'))"
+  ),
   dialog,
   refresh: updateContextMenu,
   readStatus: () => ({
@@ -369,7 +385,9 @@ const mcpTray = createMcpTray({
     displays: screen.getAllDisplays().map(({ id, bounds, workArea, scaleFactor }) => ({
       displayId: String(id), logicalBounds: bounds, workArea, scaleFactor,
     })),
-    tools: ['get_status'],
+    tools: mcpTools,
+    overlayHidden: mcpDesktop.hidden,
+    approvalRequired: ['take_screenshot', 'hide_whiteboard', 'show_whiteboard'],
   }),
 })
 
@@ -846,7 +864,7 @@ app.on('before-quit', () => {
 });
 
 app.on('will-quit', () => {
-  mcpTray.stop()
+  mcpTray.stop({ quitting: true })
   rawLog('Will quit app... (Unregister all shortcuts)')
 
   stopScreenshotDirectoryAccess()
@@ -1547,6 +1565,7 @@ function toggleDrawOrPointerMode() {
 
 function enableDrawMode() {
   if (zoomModeStarting) return
+  if (mcpDesktop.active) mcpDesktop.invalidate()
 
   rawLog('Enable drawing mode...')
 
@@ -1563,6 +1582,7 @@ function enableDrawMode() {
 
 function enablePointerMode() {
   if (zoomModeStarting) return
+  if (mcpDesktop.active) mcpDesktop.invalidate()
 
   rawLog('Enable pointer mode...')
 
@@ -1592,6 +1612,7 @@ function enableAlwaysOnMode() {
 
 function hideApp() {
   if (zoomModeStarting) return
+  if (mcpDesktop.active) mcpDesktop.invalidate()
 
   rawLog('Hiding app...')
 
@@ -1721,6 +1742,7 @@ function toggleZoomMode() {
 
 function startZoomMode() {
   if (zoomMode || zoomModeStarting) return
+  if (mcpDesktop.active) mcpDesktop.reset()
 
   if (!drawingMode) {
     enableDrawMode()

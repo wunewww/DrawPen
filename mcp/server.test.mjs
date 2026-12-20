@@ -10,14 +10,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { createMcpTray } from '../src/main/mcp/tray.mjs'
 import { endpoint } from '../src/main/mcp/endpoint.mjs'
-import { createStatusBridge } from '../src/main/mcp/bridge.mjs'
+import { createBridge } from '../src/main/mcp/bridge.mjs'
 import { createConnection } from 'node:net'
 
 function fixture(t, approve) {
   const home = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'dp-'))
   const local = endpoint(home)
   let reads = 0
-  const bridge = createStatusBridge({
+  const bridge = createBridge({
     home, approve, readStatus: () => ({ connected: true, reads: ++reads }),
     onFailure: () => assert.fail('Failed to start bridge'),
   })
@@ -50,12 +50,12 @@ test('tray is off by default without reading app state', () => {
   tray.stop()
 })
 
-test('official stdio client discovers only status, grants per connection and revokes live access', async t => {
+test('official stdio client discovers M2 tools, grants per connection and revokes live access', async t => {
   let prompts = 0
   const f = fixture(t, async () => ++prompts > 1)
   const client = await clientFor(t, f.home)
   const call = async () => (await client.callTool({ name: 'get_status', arguments: {} })).structuredContent
-  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['get_status'])
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['get_status', 'take_screenshot', 'hide_whiteboard', 'show_whiteboard'])
   assert.equal((await call()).code, 'APP_UNAVAILABLE')
   assert.equal(existsSync(f.local.directory), false)
   await f.start()
@@ -93,7 +93,7 @@ test('unknown local commands cannot access the app', async t => {
   await f.start()
   const { id, token } = JSON.parse(readFileSync(f.local.discovery, 'utf8'))
   const socket = createConnection(f.local.address(id))
-  socket.write('X' + token)
+  socket.write(JSON.stringify({ token, tool: 'draw_batch' }) + '\n')
   await once(socket, 'close')
   assert.equal(f.reads(), 0)
 })
@@ -136,7 +136,7 @@ test('unprotected Unix directory fails closed without replacing files', { skip: 
   mkdirSync(f.local.directory)
   chmodSync(f.local.directory, 0o755)
   let failures = 0
-  const bridge = createStatusBridge({
+  const bridge = createBridge({
     home: f.home, approve: assert.fail, readStatus: assert.fail, onFailure: () => failures++,
   })
   t.after(bridge.stop)
@@ -144,4 +144,65 @@ test('unprotected Unix directory fails closed without replacing files', { skip: 
   assert.equal(bridge.enabled, false)
   assert.equal(failures, 1)
   assert.equal(existsSync(f.local.discovery), false)
+})
+
+test('M2 status approval never grants capture, images and metadata reach the SDK client', async t => {
+  const f = fixture(t, assert.fail)
+  const decisions = [1, 0, 1, 1, 1]
+  const data = Buffer.alloc(100000).toString('base64')
+  let captures = 0
+  const desktop = {
+    hidden: false,
+    reset() {},
+    setHidden(hidden) {
+      this.hidden = hidden
+      return { changed: true }
+    },
+    prepare(id) {
+      assert.equal(id, '42')
+      return {
+        id, label: 'Test display',
+        capture() {
+          captures++
+          return { data, result: { displayId: id, imageWidth: 640, imageHeight: 480 } }
+        },
+      }
+    },
+  }
+  const tray = createMcpTray({
+    home: f.home, desktop, readStatus: () => ({ connected: true }), refresh() {},
+    dialog: { showMessageBox: () => ({ response: decisions.shift() }), showErrorBox: assert.fail },
+  })
+  t.after(tray.stop)
+  tray.menuItem().click()
+  await f.ready()
+  const client = await clientFor(t, f.home)
+  const call = (name, args = {}) => client.callTool({ name, arguments: args })
+  assert.ok((await call('get_status')).structuredContent.connected)
+  assert.equal((await call('take_screenshot', { displayId: '42' })).structuredContent.code, 'PERMISSION_DENIED')
+  assert.equal(captures, 0)
+  const image = await call('take_screenshot', { displayId: '42' })
+  assert.equal(image.structuredContent.displayId, '42')
+  assert.deepEqual(image.content[1], { type: 'image', mimeType: 'image/png', data })
+  assert.equal((await call('hide_whiteboard')).structuredContent.changed, true)
+  assert.equal((await call('hide_whiteboard')).structuredContent.changed, false)
+  assert.equal((await call('show_whiteboard')).structuredContent.changed, true)
+  assert.equal(decisions.length, 0)
+})
+
+test('active editing prevents native approval dialogs and window changes', async t => {
+  const f = fixture(t, assert.fail)
+  const tray = createMcpTray({
+    home: f.home, readStatus: assert.fail, refresh() {}, editing: () => true,
+    desktop: { hidden: false, setHidden: assert.fail, reset() {} },
+    dialog: { showMessageBox: assert.fail, showErrorBox: assert.fail },
+  })
+  t.after(tray.stop)
+  tray.menuItem().click()
+  await f.ready()
+  const client = await clientFor(t, f.home)
+  for (const name of ['get_status', 'hide_whiteboard']) {
+    const reply = await client.callTool({ name, arguments: {} })
+    assert.equal(reply.structuredContent.code, 'BUSY')
+  }
 })
